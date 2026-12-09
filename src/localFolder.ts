@@ -353,8 +353,9 @@ function makeHiddenFileInput(directory: boolean): HTMLInputElement {
     input.setAttribute("directory", "");
     // Intentionally no accept= — iOS Filters + webkitdirectory is buggy.
   } else {
-    // Multi-file fallback for iOS < 18.4 or when directory grant returns empty.
-    input.setAttribute("accept", ".h264,video/*,application/octet-stream,*/*");
+    // 不要写 video/*：华为/安卓会据此弹出「拍摄/相册」，而不是文件管理器。
+    // 只用扩展名，系统才会走「文件/浏览」选 U 盘里的 .h264。
+    input.setAttribute("accept", ".h264,application/octet-stream");
   }
   Object.assign(input.style, {
     position: "fixed",

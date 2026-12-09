@@ -285,6 +285,7 @@ describe("file picker lifecycle", () => {
     expect(input.multiple).toBe(true);
     expect(input.setAttribute).not.toHaveBeenCalledWith("webkitdirectory", "");
     expect(input.setAttribute).not.toHaveBeenCalledWith("directory", "");
+    expect(input.setAttribute).toHaveBeenCalledWith("accept", ".h264,application/octet-stream");
     input.files = Array.from({ length: 11 }, (_, i) => recording(`${i}.h264`, ""));
     input.dispatchEvent(new Event("change"));
     await expect(pending).rejects.toThrow(
@@ -293,6 +294,24 @@ describe("file picker lifecycle", () => {
     await vi.runOnlyPendingTimersAsync();
     expect(input.remove).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("avoids video/* accept on Android so Huawei opens the file manager", async () => {
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Linux; Android 12; HUAWEI) AppleWebKit/537.36 Mobile",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+    });
+    const pending = pickRecordingFiles();
+    expect(input.click).toHaveBeenCalledOnce();
+    expect(input.setAttribute).toHaveBeenCalledWith("accept", ".h264,application/octet-stream");
+    const acceptCalls = input.setAttribute.mock.calls.filter(([name]) => name === "accept");
+    expect(acceptCalls).toHaveLength(1);
+    expect(String(acceptCalls[0]?.[1])).not.toMatch(/video\//);
+    input.files = [recording("clip.h264", "")];
+    input.dispatchEvent(new Event("change"));
+    await expect(pending).resolves.toHaveLength(1);
+    await vi.runOnlyPendingTimersAsync();
   });
 });
 
