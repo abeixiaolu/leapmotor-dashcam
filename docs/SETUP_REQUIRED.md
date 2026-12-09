@@ -31,21 +31,20 @@ useradd -r -s /bin/bash -d /home/dashcam-deploy -m dashcam-deploy
 mkdir -p /var/tmp/dashcam-staging
 chmod 1777 /var/tmp/dashcam-staging
 
-# 安装部署脚本和共享库（从 PR 分支获取）
+# 安装部署脚本（推荐直接跑 install-on-server.sh，见 docs/SERVER_SETUP.md）
 install -m 755 -o root -g root deploy-wrapper.sh /usr/local/bin/dashcam-deploy
+install -m 755 -o root -g root deploy-entry.sh /usr/local/bin/dashcam-deploy-entry
 mkdir -p /usr/local/lib/dashcam
 install -m 644 -o root -g root fingerprint.sh /usr/local/lib/dashcam/fingerprint.sh
+install -m 440 -o root -g root sudoers-dashcam-deploy /etc/sudoers.d/dashcam-deploy
+visudo -c -f /etc/sudoers.d/dashcam-deploy
 
-# 配置 sudo
-visudo -f /etc/sudoers.d/dashcam-deploy
-# 添加: dashcam-deploy ALL=(root) NOPASSWD:NOSETENV: /usr/local/bin/dashcam-deploy
-
-# 配置 SSH
+# 配置 SSH：forced command 必须是 entry（先收包再 sudo）
 mkdir -p /home/dashcam-deploy/.ssh
 chmod 700 /home/dashcam-deploy/.ssh
 
 cat > /home/dashcam-deploy/.ssh/authorized_keys <<'EOF'
-command="sudo /usr/local/bin/dashcam-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 <步骤1的公钥> github-actions-deploy
+command="/usr/local/bin/dashcam-deploy-entry",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 <步骤1的公钥> github-actions-deploy
 EOF
 
 chmod 600 /home/dashcam-deploy/.ssh/authorized_keys
@@ -65,17 +64,17 @@ ssh -i ~/.ssh/github_deploy_ed25519 dashcam-deploy@124.223.96.15 ls /
 
 ### 4. 配置 GitHub Secrets
 
-| Secret 名称 | 值 |
-|------------|---|
-| `DEPLOY_SSH_KEY` | `cat ~/.ssh/github_deploy_ed25519` 的完整输出 |
+| Secret 名称              | 值                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `DEPLOY_SSH_KEY`         | `cat ~/.ssh/github_deploy_ed25519` 的完整输出                                                    |
 | `DEPLOY_SSH_KNOWN_HOSTS` | `124.223.96.15 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOrUXRIcEVO3c0bjADU8/LzpqNt/CrebxbCp+PWq5H08` |
 
 ### 5. 配置 GitHub Variables
 
-| Variable 名称 | 值 |
-|--------------|---|
+| Variable 名称 | 值               |
+| ------------- | ---------------- |
 | `DEPLOY_USER` | `dashcam-deploy` |
-| `DEPLOY_HOST` | `124.223.96.15` |
+| `DEPLOY_HOST` | `124.223.96.15`  |
 
 ### 6. 测试和合并
 

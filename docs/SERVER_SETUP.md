@@ -30,60 +30,46 @@ chmod 1777 /var/tmp/dashcam-staging
 
 ### 3. 安装部署脚本
 
-从 PR 分支获取脚本和共享库：
+推荐一键安装（会安装 entry、wrapper、sudoers，并改写 authorized_keys 的 forced command）：
 
 ```bash
-# 在本地仓库（PR 分支）
-git checkout cursor/github-actions-ci-cd-1347
+# 在本地仓库根目录
+mkdir -p /tmp/dashcam-install-upload
+cp scripts/server-side/deploy-wrapper.sh \
+   scripts/server-side/deploy-entry.sh \
+   scripts/server-side/sudoers-dashcam-deploy \
+   scripts/server-side/install-on-server.sh \
+   scripts/lib/fingerprint.sh \
+   /tmp/dashcam-install-upload/
 
-# 复制到服务器
-scp scripts/server-side/deploy-wrapper.sh root@124.223.96.15:/tmp/
-scp scripts/lib/fingerprint.sh root@124.223.96.15:/tmp/
-
-# 在服务器上安装
-ssh root@124.223.96.15 << 'EOF'
-# 安装主脚本
-install -m 755 -o root -g root /tmp/deploy-wrapper.sh /usr/local/bin/dashcam-deploy
-
-# 创建库目录并安装共享库
-mkdir -p /usr/local/lib/dashcam
-install -m 644 -o root -g root /tmp/fingerprint.sh /usr/local/lib/dashcam/fingerprint.sh
-
-# 清理临时文件
-rm /tmp/deploy-wrapper.sh /tmp/fingerprint.sh
-
-# 验证安装
-ls -la /usr/local/bin/dashcam-deploy /usr/local/lib/dashcam/fingerprint.sh
-EOF
+scp -r /tmp/dashcam-install-upload root@124.223.96.15:/tmp/dashcam-install
+ssh root@124.223.96.15 'bash /tmp/dashcam-install/install-on-server.sh'
 ```
 
 **安装后的文件布局**：
 
 ```
-/usr/local/bin/dashcam-deploy           # 主部署脚本（755, root:root）
+/usr/local/bin/dashcam-deploy-entry     # SSH 入口：先收包再 sudo（755, root:root）
+/usr/local/bin/dashcam-deploy           # 提权安装脚本（755, root:root）
 /usr/local/lib/dashcam/fingerprint.sh   # 共享指纹计算库（644, root:root）
+/etc/sudoers.d/dashcam-deploy           # !use_pty + NOPASSWD（440）
 ```
 
 ### 4. 配置 sudo 权限
 
+若未跑 `install-on-server.sh`，手动安装：
+
 ```bash
-visudo -f /etc/sudoers.d/dashcam-deploy
+install -m 440 scripts/server-side/sudoers-dashcam-deploy /etc/sudoers.d/dashcam-deploy
+visudo -c -f /etc/sudoers.d/dashcam-deploy
 ```
 
-添加以下内容：
+内容要点：
 
 ```
-# 关键：必须关闭 use_pty。全局 Defaults use_pty 会把 stdin 经 PTY 中继，
-# 在 GitHub Actions（高 RTT）→ 国内服务器链路上把 ~10MB 归档吞吐压到 ~10KB/s，
-# 表现为「等待构建归档…」后 head -c 长时间无 EOF，最终 job timeout。
+# 归档应经 deploy-entry 接收；!use_pty 防止误走 sudo stdin 时吞吐塌陷
 Defaults!/usr/local/bin/dashcam-deploy !use_pty
 dashcam-deploy ALL=(root) NOPASSWD:NOSETENV: /usr/local/bin/dashcam-deploy
-```
-
-保存并验证：
-
-```bash
-sudo visudo -c -f /etc/sudoers.d/dashcam-deploy
 ```
 
 ### 5. 配置 SSH authorized_keys
@@ -96,13 +82,13 @@ chmod 700 /home/dashcam-deploy/.ssh
 创建 `/home/dashcam-deploy/.ssh/authorized_keys`，添加：
 
 ```
-command="sudo /usr/local/bin/dashcam-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 <公钥内容> github-actions-deploy
+command="/usr/local/bin/dashcam-deploy-entry",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 <公钥内容> github-actions-deploy
 ```
 
 **重要**：
 
 - `<公钥内容>` 替换为步骤 6 生成的公钥
-- `command=` 强制执行固定命令
+- `command=` 必须指向 **deploy-entry**（先收包，再 sudo），不要再写 `sudo /usr/local/bin/dashcam-deploy`
 - `no-pty` 禁止交互式终端
 
 设置权限：

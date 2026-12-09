@@ -123,8 +123,8 @@ jobs:
     needs: test-and-build
     if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    # GH runner→国内机房 SSH 延迟高；use_pty 已在服务器关闭，仍留余量给校验
-    timeout-minutes: 20
+    # GH runner→国内机房 RTT 高；约 20–30MB 归档可能需数分钟。收包应走 deploy-entry（不经 sudo PTY）
+    timeout-minutes: 40
 
     permissions:
       contents: read
@@ -203,6 +203,10 @@ jobs:
             StrictHostKeyChecking yes
             IdentitiesOnly yes
             UserKnownHostsFile ~/.ssh/known_hosts
+            ServerAliveInterval 15
+            ServerAliveCountMax 8
+            IPQoS throughput
+            Compression no
           EOF
           chmod 600 ~/.ssh/config
 

@@ -1,6 +1,6 @@
-# Install: visudo -f /etc/sudoers.d/dashcam-deploy  (mode 0440)
-# Critical: disable use_pty so binary stdin is not relayed through a PTY.
-# Global `Defaults use_pty` + high-RTT SSH collapses archive upload throughput
-# (~10KB/s), so deploy hangs at "等待构建归档…" until the job times out.
+# Install: install -m 440 sudoers-dashcam-deploy /etc/sudoers.d/dashcam-deploy && visudo -c -f /etc/sudoers.d/dashcam-deploy
+#
+# 归档应经 /usr/local/bin/dashcam-deploy-entry 接收后再 sudo 本脚本。
+# 仍保留 !use_pty：若误走「sudo 直接读 stdin」，可避免 PTY 把吞吐压垮。
 Defaults!/usr/local/bin/dashcam-deploy !use_pty
 dashcam-deploy ALL=(root) NOPASSWD:NOSETENV: /usr/local/bin/dashcam-deploy

@@ -57,33 +57,101 @@ init_staging() {
     echo "${staging_dir}"
 }
 
-# 接收并验证归档大小
-receive_archive() {
-    local staging_dir="$1"
-    local archive_file="${staging_dir}/archive.tar.gz"
-    
-    log_info "等待构建归档..."
-    
-    # 限制归档大小（从 stdin 读取）
-    if ! head -c $((MAX_ARCHIVE_SIZE + 1)) > "${archive_file}"; then
-        log_error "接收归档失败"
+# 校验 --archive 路径：必须是 STAGING_BASE 下的普通文件（禁止符号链接逃逸）
+validate_upload_archive() {
+    local path="$1"
+
+    if [[ -L "${path}" ]]; then
+        log_error "归档不能是符号链接: ${path}"
         return 1
     fi
-    
+    if [[ ! -f "${path}" ]]; then
+        log_error "归档不存在: ${path}"
+        return 1
+    fi
+
+    local real
+    real="$(realpath -e "${path}")" || {
+        log_error "无法解析归档路径: ${path}"
+        return 1
+    }
+    case "${real}" in
+        "${STAGING_BASE}/"*) ;;
+        *)
+            log_error "归档路径不在暂存目录内: ${real}"
+            return 1
+            ;;
+    esac
+
+    printf '%s\n' "${real}"
+}
+
+# 将已上传的归档拷入本次 staging（nobody 可读取）
+stage_existing_archive() {
+    local staging_dir="$1"
+    local source_file="$2"
+    local archive_file="${staging_dir}/archive.tar.gz"
+
+    cp -f "${source_file}" "${archive_file}"
+    chown nobody:nogroup "${archive_file}"
+    chmod 640 "${archive_file}"
+
     local size
     size=$(stat -c%s "${archive_file}")
-    
     if [[ $size -eq 0 ]]; then
         log_error "接收到空归档"
         return 1
     fi
-    
     if [[ $size -gt $MAX_ARCHIVE_SIZE ]]; then
         log_error "归档超过大小限制: ${size} > ${MAX_ARCHIVE_SIZE}"
         return 1
     fi
-    
-    log_info "归档接收完成: ${size} bytes"
+
+    log_info "使用已上传归档: ${size} bytes"
+    echo "${archive_file}"
+}
+
+# 接收并验证归档大小（stdin 回退路径；优先走 deploy-entry）
+receive_archive() {
+    local staging_dir="$1"
+    local archive_file="${staging_dir}/archive.tar.gz"
+    local chunk_file="${staging_dir}/.chunk"
+    # SSH/管道短读常见；不能把 short read 当 EOF，只能在 0 字节时结束
+    local chunk_size=$((64 * 1024))
+    local log_every=$((2 * 1024 * 1024))
+    local received=0
+    local last_logged=0
+
+    log_info "等待构建归档..."
+
+    : >"${archive_file}"
+    while ((received <= MAX_ARCHIVE_SIZE)); do
+        dd bs="${chunk_size}" count=1 of="${chunk_file}" 2>/dev/null || true
+        local part_size
+        part_size=$(stat -c%s "${chunk_file}" 2>/dev/null || echo 0)
+        if [[ "${part_size}" -eq 0 ]]; then
+            break
+        fi
+        cat "${chunk_file}" >>"${archive_file}"
+        received=$((received + part_size))
+        if ((received - last_logged >= log_every)); then
+            log_info "已接收: ${received} bytes"
+            last_logged=${received}
+        fi
+    done
+    rm -f "${chunk_file}"
+
+    if [[ ${received} -eq 0 ]]; then
+        log_error "接收到空归档"
+        return 1
+    fi
+
+    if [[ ${received} -gt $MAX_ARCHIVE_SIZE ]]; then
+        log_error "归档超过大小限制: ${received} > ${MAX_ARCHIVE_SIZE}"
+        return 1
+    fi
+
+    log_info "归档接收完成: ${received} bytes"
     echo "${archive_file}"
 }
 
@@ -572,6 +640,24 @@ cleanup_staging() {
 
 # 主流程（事务性，失败自动回滚）
 main() {
+    local upload_archive=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --archive)
+                if [[ $# -lt 2 ]]; then
+                    log_error "--archive 需要文件路径"
+                    exit 1
+                fi
+                upload_archive="$2"
+                shift 2
+                ;;
+            *)
+                log_error "未知参数: $1"
+                exit 1
+                ;;
+        esac
+    done
+
     log_info "==================== 开始部署 ===================="
     
     # 确保暂存基目录存在
@@ -585,9 +671,15 @@ main() {
     # 错误时清理
     trap "cleanup_staging '$staging_dir'" EXIT
     
-    # 接收归档
+    # 接收归档：优先使用 entry 预收的文件，避免二进制经 sudo stdin
     local archive_file
-    archive_file=$(receive_archive "$staging_dir")
+    if [[ -n "${upload_archive}" ]]; then
+        local validated
+        validated=$(validate_upload_archive "${upload_archive}")
+        archive_file=$(stage_existing_archive "$staging_dir" "${validated}")
+    else
+        archive_file=$(receive_archive "$staging_dir")
+    fi
     
     # 验证归档内容（提取前）
     validate_archive_contents "$archive_file"

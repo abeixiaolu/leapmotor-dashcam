@@ -136,19 +136,26 @@ package_build() {
 # 部署到服务器
 deploy_to_server() {
     local package_file="$1"
+    local size
+    size=$(stat -f%z "${package_file}" 2>/dev/null || stat -c%s "${package_file}" 2>/dev/null)
     
     log_info "开始部署到服务器..."
     log_info "目标: ${DEPLOY_USER}@${DEPLOY_HOST}"
     log_info "版本: ${REVISION}"
+    log_info "上传大小: ${size} bytes"
     
-    # 通过 SSH 管道传输构建包到服务器端包装脚本
+    # 通过 SSH 管道传输构建包到服务器端 entry/包装脚本
     # 服务器输出到 stderr，避免污染 stdout
     # 全部输出到 stderr；勿写 >&2（会把两端都指到 stdout）
-    if cat "${package_file}" | \
+    # ServerAliveInterval：高 RTT 链路避免静默断连却无日志
+    if dd if="${package_file}" bs=1M 2>/dev/null | \
         ssh -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             -o IdentitiesOnly=yes \
             -o IPQoS=throughput \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=8 \
+            -o Compression=no \
             "${DEPLOY_USER}@${DEPLOY_HOST}" >&2; then
         log_info "部署成功"
         return 0
