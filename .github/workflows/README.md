@@ -58,8 +58,9 @@
 1. 按照 [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) 配置服务器和 GitHub
 2. 推送代码到 `master` 分支
 3. 在 Actions 标签查看部署进度
-4. 确认服务器已安装 `dashcam-deploy-entry`（见 docs/SERVER_SETUP.md），否则会卡在「等待构建归档…」
-5. 访问 https://dashcam.abei.me 验证部署
+4. 服务器已装 Node/pnpm 与 `/var/lib/dashcam/repo`（见 docs/SERVER_SETUP.md）
+5. CI 只传 SHA + git bundle，服务器本机构建并切换 release
+6. 访问 https://dashcam.abei.me 验证部署
 
 ## 故障排查
 

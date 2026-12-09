@@ -9,9 +9,6 @@ on:
       - master
   workflow_dispatch:
 
-# 串行部署仅限生产 job，测试不受影响
-# PR 和 master 使用不同的 concurrency 组
-
 permissions:
   contents: read
 
@@ -66,65 +63,18 @@ jobs:
         env:
           NODE_ENV: test
 
-      - name: Type check
+      - name: Production build gate
         run: pnpm run build
         env:
           NODE_ENV: production
-
-      - name: Generate build manifest and inject metadata
-        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        run: |
-          REVISION="${{ github.sha }}"
-          BUILD_TIME="$(date -u +%Y%m%d-%H%M%S)"
-
-          cd dist
-
-          # 步骤 1: 生成清单（排除 health.json，避免循环依赖）
-          find . -type f ! -name 'health.json' | sed 's|^\./||' | sort | while read -r file; do
-            sha256sum "$file"
-          done > ../build-manifest.txt
-
-          # 步骤 2: 追加 metadata 行
-          echo "REVISION=${REVISION}" >> ../build-manifest.txt
-          echo "BUILD_TIME=${BUILD_TIME}" >> ../build-manifest.txt
-          echo "GITHUB_RUN_ID=${{ github.run_id }}" >> ../build-manifest.txt
-
-          # 步骤 3: 计算指纹（与 server 一致：基于不含 health.json 的清单）
-          FINGERPRINT=$(sha256sum ../build-manifest.txt | cut -c1-8)
-          VERSION="${REVISION:0:8}-${FINGERPRINT}"
-
-          # 步骤 4: 注入 metadata 到 health.json
-          if [ -f health.json ]; then
-            sed -i "s/__VERSION_PLACEHOLDER__/${VERSION}/g" health.json
-            sed -i "s/__REVISION_PLACEHOLDER__/${REVISION}/g" health.json
-            sed -i "s/__BUILD_TIME_PLACEHOLDER__/${BUILD_TIME}/g" health.json
-          fi
-
-          # 步骤 5: 将 health.json 追加到清单（不参与指纹，仅作记录）
-          if [ -f health.json ]; then
-            sha256sum health.json >> ../build-manifest.txt
-          fi
-
-          cd ..
-
-      - name: Upload build artifacts
-        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist-${{ github.sha }}
-          path: |
-            dist/
-            build-manifest.txt
-          retention-days: 30
-          if-no-files-found: error
 
   deploy-production:
     name: Deploy to Production
     needs: test-and-build
     if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    # GH runner→国内机房 RTT 高；约 20–30MB 归档可能需数分钟。收包应走 deploy-entry（不经 sudo PTY）
-    timeout-minutes: 40
+    # 服务器本机构建；CI 只 SSH 通知 SHA
+    timeout-minutes: 25
 
     permissions:
       contents: read
@@ -138,23 +88,15 @@ jobs:
       url: https://dashcam.abei.me
 
     steps:
-      - name: Checkout deployment scripts
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          sparse-checkout: |
-            scripts/deploy-via-wrapper.sh
-            scripts/lib/
+          # 需要完整对象以便创建可独立导入的 git bundle
+          fetch-depth: 0
           persist-credentials: false
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: dist-${{ github.sha }}
-          path: ./
 
       - name: Verify secrets and variables
         run: |
-          # 预检必需的 secrets 和 variables
           missing=()
 
           if [ -z "${{ secrets.DEPLOY_SSH_KEY }}" ]; then
@@ -189,28 +131,25 @@ jobs:
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
-          # 使用 env 变量写入密钥（避免命令行暴露）
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
 
-          # 写入已知主机密钥
           printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-          # 配置 SSH 客户端
           cat > ~/.ssh/config <<'EOF'
           Host *
             StrictHostKeyChecking yes
             IdentitiesOnly yes
             UserKnownHostsFile ~/.ssh/known_hosts
             ServerAliveInterval 15
-            ServerAliveCountMax 8
+            ServerAliveCountMax 20
             IPQoS throughput
             Compression no
           EOF
           chmod 600 ~/.ssh/config
 
-      - name: Deploy to production
+      - name: Notify server to pull and build
         env:
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
